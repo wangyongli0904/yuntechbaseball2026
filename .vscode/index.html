@@ -1,0 +1,1751 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2026 雲科棒球隊 - 球員資料庫與 OR 最佳化排陣系統</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet" />
+  <!-- Firebase SDK -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+  <!-- 線性規劃 / 整數規劃求解器 (javascript-lp-solver) -->
+  <script src="https://unpkg.com/javascript-lp-solver/prod/solver.js"></script>
+  <style>
+    body { background-color: #0b1120; color: #f1f5f9; font-family: 'Segoe UI', system-ui, sans-serif; }
+    .glass { background: rgba(30, 41, 59, 0.78); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.08); }
+    .diamond-wrap {
+      background: radial-gradient(circle at 50% 80%, #15803d 0%, #166534 55%, #14532d 100%);
+      position: relative; width: 100%; max-width: 440px; aspect-ratio: 1/1;
+      border-radius: 50% 50% 14% 14%; border: 4px solid #334155; margin: 0 auto; overflow: hidden;
+      box-shadow: inset 0 0 40px rgba(0,0,0,0.6);
+    }
+    .infield-dirt {
+      position: absolute; width: 52%; height: 52%; bottom: 13%; left: 24%;
+      background: #9a5b32; transform: rotate(45deg); border-radius: 10px;
+      border: 2px solid rgba(255,255,255,0.7);
+    }
+    .infield-grass {
+      position: absolute; width: 34%; height: 34%; bottom: 22%; left: 33%;
+      background: #15803d; transform: rotate(45deg); border-radius: 6px;
+    }
+    .pos-node {
+      position: absolute; transform: translate(-50%, -50%);
+      min-width: 78px; text-align: center; cursor: pointer; transition: all 0.2s; z-index: 10;
+    }
+    .pos-node:hover { transform: translate(-50%, -50%) scale(1.08); }
+    .pos-LF { top: 25%; left: 20%; }
+    .pos-CF { top: 14%; left: 50%; }
+    .pos-RF { top: 25%; left: 80%; }
+    .pos-SS { top: 43%; left: 34%; }
+    .pos-2B { top: 43%; left: 66%; }
+    .pos-3B { top: 62%; left: 22%; }
+    .pos-1B { top: 62%; left: 78%; }
+    .pos-P  { top: 60%; left: 50%; }
+    .pos-C  { top: 86%; left: 50%; }
+    .pos-DH { top: 86%; left: 84%; }
+    input[type="number"]::-webkit-inner-spin-button { opacity: 1; }
+  </style>
+</head>
+<body class="min-h-screen pb-16">
+
+  <!-- 頂部導覽列 -->
+  <header class="glass sticky top-0 z-30 border-b border-slate-800 px-4 py-3">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center font-black text-xl shadow-lg">
+          <i class="fa-solid fa-baseball-bat-ball"></i>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg md:text-xl font-black tracking-wide text-white">雲科棒球隊 資料庫與 OR 排陣系統</h1>
+            <span id="cloudStatusBadge" class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-400">連線中...</span>
+          </div>
+          <p class="text-xs text-slate-400">National Yunlin University of Science and Technology Baseball · ILP Lineup Optimizer</p>
+        </div>
+      </div>
+
+      <!-- 分頁切換與功能鍵 -->
+      <div class="flex flex-wrap items-center gap-2">
+        <button onclick="switchTab('roster')" id="tabBtn-roster" class="px-3.5 py-2 rounded-lg text-sm font-bold bg-emerald-600 text-white">
+          <i class="fa-solid fa-users mr-1"></i>球員資料庫
+        </button>
+        <button onclick="switchTab('tactics')" id="tabBtn-tactics" class="px-3.5 py-2 rounded-lg text-sm font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i class="fa-solid fa-chess-board mr-1"></i>守備與先發打序
+        </button>
+        <button onclick="switchTab('games')" id="tabBtn-games" class="px-3.5 py-2 rounded-lg text-sm font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">
+          <i class="fa-solid fa-clipboard-list mr-1"></i>單場比賽紀錄
+        </button>
+        <button onclick="openPlayerFormModal('add')" class="px-3.5 py-2 rounded-lg text-sm font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow">
+          <i class="fa-solid fa-user-plus mr-1"></i>新增球員
+        </button>
+
+        <!-- 管理員登入按鈕 -->
+        <button id="authBtn" onclick="openCloudAuthModal()" class="px-3.5 py-2 rounded-lg text-sm font-bold bg-sky-600 hover:bg-sky-500 text-white shadow">
+          <i class="fa-solid fa-user-lock mr-1"></i>管理員登入
+        </button>
+
+        <button onclick="exportDataJSON()" title="匯出備份" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">
+          <i class="fa-solid fa-download"></i>
+        </button>
+        <label title="匯入備份" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
+          <i class="fa-solid fa-upload"></i>
+          <input type="file" accept=".json" class="hidden" onchange="importDataJSON(event)" />
+        </label>
+        <button onclick="clearAllSystemData()" title="清空所有資料" class="p-2 rounded-lg bg-rose-950/60 hover:bg-rose-800 text-rose-300">
+          <i class="fa-solid fa-trash-can"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 mt-6 space-y-6">
+
+    <!-- 頂部 4 欄統計看板 -->
+    <section class="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div class="glass rounded-xl p-4">
+        <div class="text-xs text-slate-400">登錄球員總數</div>
+        <div class="text-2xl font-black text-white mt-1"><span id="stat-total">0</span> <span class="text-xs font-normal text-slate-400">人</span></div>
+        <div class="text-xs text-emerald-400 mt-1" id="roleHintText">雲科棒球隊</div>
+      </div>
+      <div class="glass rounded-xl p-4">
+        <div class="text-xs text-slate-400">投手 / 野手 / 雙刀流</div>
+        <div class="text-2xl font-black text-sky-400 mt-1" id="stat-posSplit">0 / 0 / 0</div>
+        <div class="text-xs text-slate-400 mt-1">支援多守位工具人</div>
+      </div>
+      <div class="glass rounded-xl p-4">
+        <div class="text-xs text-slate-400">團隊打擊率 (AVG / OPS)</div>
+        <div class="text-2xl font-black text-amber-400 mt-1"><span id="stat-teamAvg">.000</span> <span class="text-sm text-slate-300" id="stat-teamOps">(.000)</span></div>
+        <div class="text-xs text-slate-400 mt-1">累積基礎 + 單場比賽</div>
+      </div>
+      <div class="glass rounded-xl p-4">
+        <div class="text-xs text-slate-400">團隊防禦率 (ERA / WHIP)</div>
+        <div class="text-2xl font-black text-rose-400 mt-1"><span id="stat-teamEra">0.00</span> <span class="text-sm text-slate-300" id="stat-teamWhip">(0.00)</span></div>
+        <div class="text-xs text-slate-400 mt-1">支援 .1 / .2 局數三進位</div>
+      </div>
+    </section>
+
+    <!-- ==================== 分頁 1：球員資料庫 ==================== -->
+    <section id="view-roster" class="space-y-4">
+      <div class="glass rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2 flex-1">
+          <input id="searchInput" type="text" oninput="renderRoster()" placeholder="搜尋姓名或背號..." class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white w-48 focus:outline-none focus:border-emerald-500" />
+          <select id="posFilter" onchange="renderRoster()" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+            <option value="ALL">所有守位</option>
+            <option value="MULTI">多守位工具人 (≥2)</option>
+            <option value="P">P 投手</option>
+            <option value="C">C 捕手</option>
+            <option value="1B">1B 一壘手</option>
+            <option value="2B">2B 二壘手</option>
+            <option value="3B">3B 三壘手</option>
+            <option value="SS">SS 游擊手</option>
+            <option value="LF">LF 左外野</option>
+            <option value="CF">CF 中外野</option>
+            <option value="RF">RF 右外野</option>
+            <option value="DH">DH 指定打擊</option>
+            <option value="TWP">TWP 二刀流</option>
+          </select>
+          <select id="sortSelect" onchange="renderRoster()" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+            <option value="number-asc">依背號 (小→大)</option>
+            <option value="avg-desc">依打擊率 AVG (高→低)</option>
+            <option value="ops-desc">依攻擊指數 OPS (高→低)</option>
+            <option value="h-desc">依安打數 H (多→少)</option>
+            <option value="hr-desc">依全壘打 HR (多→少)</option>
+            <option value="rbi-desc">依打點 RBI (多→少)</option>
+            <option value="era-asc">依防禦率 ERA (低→高)</option>
+            <option value="so_p-desc">依奪三振 SO (多→少)</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="setDisplayMode('table')" id="modeBtn-table" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white">
+            <i class="fa-solid fa-table mr-1"></i>完整 20 項數據表
+          </button>
+          <button onclick="setDisplayMode('cards')" id="modeBtn-cards" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300">
+            <i class="fa-solid fa-id-card mr-1"></i>球員卡檢視
+          </button>
+        </div>
+      </div>
+
+      <div id="emptyRosterBox" class="hidden glass rounded-2xl p-12 text-center space-y-4">
+        <div class="text-5xl text-emerald-400"><i class="fa-solid fa-baseball"></i></div>
+        <h3 class="text-xl font-bold text-white">目前雲科棒球隊資料庫尚無球員</h3>
+        <p class="text-sm text-slate-400 max-w-md mx-auto">點擊下方按鈕新增第一位球員，登入管理員後所有修改都會即時同步給全隊！</p>
+        <button onclick="openPlayerFormModal('add')" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm">
+          <i class="fa-solid fa-plus mr-1"></i>立即新增第一位雲科球員
+        </button>
+      </div>
+
+      <div id="rosterCardsContainer" class="hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+
+      <div id="rosterTableContainer" class="glass rounded-xl overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs whitespace-nowrap">
+          <thead>
+            <tr class="bg-slate-900/90 text-slate-300 border-b border-slate-700">
+              <th class="p-3 sticky left-0 bg-slate-900 z-10">球員 (#背號)</th>
+              <th class="p-3">可守位置 (主/副)</th>
+              <th class="p-3">投/打</th>
+              <th class="p-2.5 text-center">G</th>
+              <th class="p-2.5 text-center">PA</th>
+              <th class="p-2.5 text-center">AB</th>
+              <th class="p-2.5 text-center">R</th>
+              <th class="p-2.5 text-center text-emerald-400 font-bold">H</th>
+              <th class="p-2.5 text-center">2B</th>
+              <th class="p-2.5 text-center">3B</th>
+              <th class="p-2.5 text-center text-amber-400 font-bold">HR</th>
+              <th class="p-2.5 text-center text-amber-300 font-bold">RBI</th>
+              <th class="p-2.5 text-center">BB</th>
+              <th class="p-2.5 text-center">HBP</th>
+              <th class="p-2.5 text-center">SO</th>
+              <th class="p-2.5 text-center">SH</th>
+              <th class="p-2.5 text-center">SF</th>
+              <th class="p-2.5 text-center">GIDP</th>
+              <th class="p-2.5 text-center">SB</th>
+              <th class="p-2.5 text-center bg-slate-800/70 text-amber-400 font-bold">AVG</th>
+              <th class="p-2.5 text-center bg-slate-800/70 text-sky-300 font-bold">OBP</th>
+              <th class="p-2.5 text-center bg-slate-800/70 text-purple-300 font-bold">SLG</th>
+              <th class="p-2.5 text-center bg-slate-800/70 text-emerald-300 font-bold">OPS</th>
+              <th class="p-2.5 text-center border-l border-slate-700 text-rose-300">IP</th>
+              <th class="p-2.5 text-center text-rose-400 font-bold">ERA</th>
+              <th class="p-2.5 text-center">WHIP</th>
+              <th class="p-2.5 text-center">W</th>
+              <th class="p-2.5 text-center">奪SO</th>
+              <th class="p-3 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody id="rosterTableBody" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================== 分頁 2：守備與先發打序 (含 ILP 整數規劃最佳化) ==================== -->
+    <section id="view-tactics" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="lg:col-span-5 glass rounded-2xl p-5 flex flex-col justify-between space-y-4">
+        <div>
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-base font-black text-white"><i class="fa-solid fa-location-crosshairs text-emerald-400 mr-1.5"></i>雲科守備戰術配置圖</h2>
+            <span class="text-xs text-slate-400">點擊守位可指派或調動球員</span>
+          </div>
+          <div class="diamond-wrap my-4" id="diamondField">
+            <div class="infield-dirt"></div>
+            <div class="infield-grass"></div>
+            <div id="fieldNodesBox"></div>
+          </div>
+        </div>
+
+        <!-- 作業研究 OR 整數規劃控制台 -->
+        <div class="bg-slate-900/90 rounded-xl p-4 border border-emerald-500/40 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-black text-emerald-400"><i class="fa-solid fa-microchip mr-1"></i>OR 整數規劃 (ILP) 最佳化參數</h3>
+            <span id="ilpScoreBadge" class="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-800 text-amber-400">尚未求解</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div>
+              <label class="text-slate-400 block mb-1">對手先發投手慣用手</label>
+              <select id="ilpPitcherHand" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white">
+                <option value="ALL">無偏好 (整體 OPS)</option>
+                <option value="R">對右投 (vs RHP)</option>
+                <option value="L">對左投 (vs LHP)</option>
+              </select>
+            </div>
+            <div>
+              <div class="flex justify-between text-slate-400 mb-1">
+                <span>守備風險權重 λ</span>
+                <span id="ilpLambdaVal" class="text-amber-400 font-bold">1.0</span>
+              </div>
+              <input id="ilpLambda" type="range" min="0" max="3" step="0.2" value="1.0"
+                oninput="document.getElementById('ilpLambdaVal').textContent = parseFloat(this.value).toFixed(1)"
+                class="w-full accent-emerald-500 cursor-pointer" />
+            </div>
+          </div>
+          <div class="text-[11px] text-slate-400 leading-relaxed">
+            目標函數：最大化 <span class="text-amber-300 font-mono">Σ(wₖ · 預期攻擊值 - λ · 守備懲罰)</span>，同時滿足「不重複上場、8 大守位唯一、守備資格限制」。
+          </div>
+          <button onclick="runILPOptimizer()" class="w-full py-2 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs shadow-lg transition">
+            <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>執行 ILP 最佳化排陣
+          </button>
+        </div>
+      </div>
+
+      <div class="lg:col-span-7 glass rounded-2xl p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-black text-white">
+              <i class="fa-solid fa-list-ol text-amber-400 mr-1.5"></i>先發打序表 (目前共 <span id="lineupCountLabel" class="text-amber-400">9</span> 棒)
+            </h2>
+            <p class="text-xs text-slate-400">支援自由增減打擊棒次（第 10 棒起可排入額外 DH / 自由打者）</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button onclick="changeLineupSize(1)" class="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">
+              <i class="fa-solid fa-plus mr-1"></i>新增棒次
+            </button>
+            <button onclick="changeLineupSize(-1)" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-bold">
+              <i class="fa-solid fa-minus mr-1"></i>減少棒次
+            </button>
+            <button onclick="runILPOptimizer()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
+              <i class="fa-solid fa-microchip mr-1"></i>ILP 最佳化
+            </button>
+            <button onclick="clearLineup()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold">
+              清空
+            </button>
+          </div>
+        </div>
+        <div id="lineupPosCheckBar" class="flex flex-wrap gap-1.5 p-2.5 rounded-xl bg-slate-900/90 border border-slate-800"></div>
+        <div id="battingOrderList" class="space-y-2"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 分頁 3：單場比賽與局數中守備替換 ==================== -->
+    <section id="view-games" class="hidden space-y-6">
+      <div class="glass rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <h2 class="text-base font-black text-white"><i class="fa-solid fa-trophy text-amber-400 mr-1.5"></i>單場比賽紀錄與局數守備調度</h2>
+          <select id="gameSelector" onchange="selectGame(this.value)" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white min-w-[240px]"></select>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="openNewGameModal()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">
+            <i class="fa-solid fa-plus mr-1"></i>新增比賽場次
+          </button>
+          <button onclick="importTacticsToCurrentGame()" class="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold">
+            <i class="fa-solid fa-file-import mr-1"></i>帶入戰術盤先發名單
+          </button>
+          <button onclick="deleteCurrentGame()" class="px-3 py-2 rounded-lg bg-rose-950/70 hover:bg-rose-800 text-rose-300 text-xs font-bold">
+            刪除本場
+          </button>
+        </div>
+      </div>
+
+      <div id="noGameSelectedBox" class="glass rounded-2xl p-10 text-center space-y-3">
+        <p class="text-slate-300 font-bold">尚未建立任何比賽場次</p>
+        <p class="text-xs text-slate-400">建立比賽後，可在各局數中隨時替換守備位置、換代打或換投，所有單場成績將自動累加至球員總數據！</p>
+        <button onclick="openNewGameModal()" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">立即建立第一場比賽</button>
+      </div>
+
+      <div id="activeGameWorkspace" class="hidden space-y-6">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-7 glass rounded-2xl p-4 overflow-x-auto">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-xs font-bold text-emerald-400" id="gameMetaTitle">賽事資訊</span>
+              <span class="text-xs text-slate-400">點擊局數格子可直接修改比分</span>
+            </div>
+            <table class="w-full text-center text-xs border-collapse">
+              <thead>
+                <tr class="bg-slate-900 text-slate-400 border-b border-slate-700">
+                  <th class="p-2 text-left">球隊</th>
+                  <th class="p-2">1</th><th class="p-2">2</th><th class="p-2">3</th>
+                  <th class="p-2">4</th><th class="p-2">5</th><th class="p-2">6</th>
+                  <th class="p-2">7</th><th class="p-2">8</th><th class="p-2">9</th>
+                  <th class="p-2 font-black text-amber-400">R</th>
+                </tr>
+              </thead>
+              <tbody id="scoreboardBody"></tbody>
+            </table>
+          </div>
+
+          <div class="lg:col-span-5 glass rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-black text-amber-400"><i class="fa-solid fa-repeat mr-1"></i>比賽局數中：替換守備 / 代打 / 換投</h3>
+              <div class="flex items-center gap-1">
+                <select id="inGameInning" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white">
+                  <option value="1">第 1 局</option><option value="2">第 2 局</option><option value="3">第 3 局</option>
+                  <option value="4">第 4 局</option><option value="5">第 5 局</option><option value="6">第 6 局</option>
+                  <option value="7">第 7 局</option><option value="8">第 8 局</option><option value="9">第 9 局</option>
+                </select>
+                <select id="inGameHalf" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white">
+                  <option value="上">上</option><option value="下">下</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <label class="text-slate-400 block mb-1">調度類型</label>
+                <select id="subActionType" onchange="updateSubModalUI()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white">
+                  <option value="POS_CHANGE">場上球員切換/互換守位</option>
+                  <option value="PINCH_SUB">板凳代打 / 代守接替棒次</option>
+                  <option value="PITCHER_CHANGE">更換登板投手 (P)</option>
+                </select>
+              </div>
+              <div id="subSlotBox">
+                <label class="text-slate-400 block mb-1">目標棒次</label>
+                <select id="subTargetSlot" onchange="updateSubModalUI()" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white"></select>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              <div id="subPlayerBox">
+                <label class="text-slate-400 block mb-1">指派上場球員</label>
+                <select id="subIncomingPlayer" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white"></select>
+              </div>
+              <div id="subNewPosBox">
+                <label class="text-slate-400 block mb-1">擔任守備位置</label>
+                <select id="subNewPosition" class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-white"></select>
+              </div>
+            </div>
+
+            <button onclick="executeInGameSubstitution()" class="w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs">
+              <i class="fa-solid fa-bolt mr-1"></i>執行局數調度並記錄歷程
+            </button>
+          </div>
+        </div>
+
+        <div class="glass rounded-2xl p-4 space-y-3 overflow-x-auto">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-black text-white"><i class="fa-solid fa-baseball-bat-ball text-emerald-400 mr-1.5"></i>本場打擊與守位即時紀錄表</h3>
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="changeGameLineupSize(1)" class="px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 text-xs text-white font-bold">+ 擴充本場棒次</button>
+              <button onclick="changeGameLineupSize(-1)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-bold">- 減少棒次</button>
+              <select id="addBatterToGameSelect" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"></select>
+              <button onclick="manualAddBatterToGame()" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-400 font-bold">+ 新增出賽野手</button>
+            </div>
+          </div>
+          <table class="w-full text-left text-xs border-collapse whitespace-nowrap">
+            <thead>
+              <tr class="bg-slate-900 text-slate-300 border-b border-slate-700">
+                <th class="p-2">棒次</th><th class="p-2">球員</th><th class="p-2">本場守位歷程</th>
+                <th class="p-1.5 text-center">PA</th><th class="p-1.5 text-center">AB</th><th class="p-1.5 text-center">R</th>
+                <th class="p-1.5 text-center text-emerald-400">H</th><th class="p-1.5 text-center">2B</th><th class="p-1.5 text-center">3B</th>
+                <th class="p-1.5 text-center text-amber-400">HR</th><th class="p-1.5 text-center">RBI</th><th class="p-1.5 text-center">BB</th>
+                <th class="p-1.5 text-center">HBP</th><th class="p-1.5 text-center">SO</th><th class="p-1.5 text-center">SH</th>
+                <th class="p-1.5 text-center">SF</th><th class="p-1.5 text-center">GIDP</th><th class="p-1.5 text-center">SB</th>
+              </tr>
+            </thead>
+            <tbody id="gameBattingTableBody" class="divide-y divide-slate-800"></tbody>
+          </table>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="lg:col-span-7 glass rounded-2xl p-4 space-y-3 overflow-x-auto">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-black text-white"><i class="fa-solid fa-fire-flame-curved text-rose-400 mr-1.5"></i>本場登板投手數據</h3>
+              <div class="flex items-center gap-2">
+                <select id="addPitcherToGameSelect" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white"></select>
+                <button onclick="manualAddPitcherToGame()" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-rose-400 font-bold">+ 新增登板投手</button>
+              </div>
+            </div>
+            <table class="w-full text-left text-xs border-collapse whitespace-nowrap">
+              <thead>
+                <tr class="bg-slate-900 text-slate-300 border-b border-slate-700">
+                  <th class="p-2">投手</th><th class="p-2 text-center">局數 IP</th><th class="p-2 text-center">被安打 H</th>
+                  <th class="p-2 text-center">自責分 ER</th><th class="p-2 text-center">四壞 BB</th><th class="p-2 text-center">奪三振 SO</th><th class="p-2 text-center">勝投 W</th>
+                </tr>
+              </thead>
+              <tbody id="gamePitchingTableBody" class="divide-y divide-slate-800"></tbody>
+            </table>
+          </div>
+          <div class="lg:col-span-5 glass rounded-2xl p-4 space-y-2">
+            <h3 class="text-sm font-black text-white"><i class="fa-solid fa-clock-rotate-left text-sky-400 mr-1.5"></i>本場局數守備替換與調度時間軸</h3>
+            <div id="gameSubLogList" class="space-y-1.5 max-h-56 overflow-y-auto text-xs pr-1"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 視窗 0：管理員登入 Modal -->
+  <div id="cloudAuthModal" class="fixed inset-0 bg-black/75 z-50 hidden flex items-center justify-center p-4">
+    <div class="glass bg-slate-900 rounded-2xl max-w-sm w-full p-6 space-y-5 border border-slate-700 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-base font-black text-white"><i class="fa-solid fa-user-lock text-sky-400 mr-2"></i>管理員登入</h3>
+        <button onclick="closeCloudAuthModal()" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <div class="space-y-4 text-sm">
+        <div>
+          <label class="text-xs text-slate-400 block mb-1">管理員信箱 (Email)</label>
+          <input id="login-email" type="email" placeholder="wangyongli0904@gmail.com"
+            class="w-full bg-slate-950 border border-slate-700 focus:border-sky-500 focus:outline-none rounded-xl px-3.5 py-2.5 text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-slate-400 block mb-1">密碼 (Password)</label>
+          <input id="login-password" type="password" placeholder="••••••••"
+            onkeydown="if(event.key==='Enter') handleFirebaseLogin()"
+            class="w-full bg-slate-950 border border-slate-700 focus:border-sky-500 focus:outline-none rounded-xl px-3.5 py-2.5 text-white" />
+        </div>
+      </div>
+      <div class="space-y-2 pt-1">
+        <button onclick="handleFirebaseLogin()" class="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-black shadow-lg transition">登入管理員</button>
+        <button onclick="closeCloudAuthModal()" class="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 視窗 1：新增 / 編輯球員 Modal -->
+  <div id="playerFormModal" class="fixed inset-0 bg-black/75 z-50 hidden flex items-center justify-center p-4 overflow-y-auto">
+    <div class="glass bg-slate-900 rounded-2xl max-w-4xl w-full p-6 space-y-5 max-h-[92vh] overflow-y-auto border border-slate-700">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 id="modalTitle" class="text-lg font-black text-white">新增雲科棒球隊球員</h3>
+        <button onclick="closePlayerFormModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      </div>
+      <input type="hidden" id="editPlayerId" />
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-3 text-sm">
+        <div>
+          <label class="text-xs text-slate-400">球員姓名 *</label>
+          <input id="pf-name" type="text" placeholder="例：王湧立" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-slate-400">背號 (#) *</label>
+          <input id="pf-number" type="number" min="0" max="99" placeholder="例：2" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-slate-400">投球習慣</label>
+          <select id="pf-throws" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white">
+            <option value="R">右投 (R)</option>
+            <option value="L">左投 (L)</option>
+          </select>
+        </div>
+        <div>
+          <label class="text-xs text-slate-400">打擊習慣</label>
+          <select id="pf-bats" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white">
+            <option value="R">右打 (R)</option>
+            <option value="L">左打 (L)</option>
+            <option value="S">左右開弓 (S)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="bg-slate-950/80 p-3.5 rounded-xl border border-slate-800 space-y-2">
+        <div class="flex items-center justify-between">
+          <label class="text-xs font-bold text-emerald-400">可守備位置（可複選多個守位，第一個點選為主守位）*</label>
+          <span id="selectedPosPreview" class="text-xs text-amber-400 font-bold"></span>
+        </div>
+        <div id="posMultiPicker" class="flex flex-wrap gap-2"></div>
+      </div>
+
+      <div class="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-3">
+        <div class="flex items-center justify-between">
+          <h4 class="text-xs font-black text-amber-400"><i class="fa-solid fa-baseball-bat-ball mr-1"></i>打擊基礎數據</h4>
+          <span class="text-[11px] text-slate-400">AVG / OBP / SLG / OPS 自動計算</span>
+        </div>
+        <div class="grid grid-cols-4 sm:grid-cols-8 gap-2 text-xs">
+          <div><label class="text-slate-400">出賽 G</label><input id="pf-g" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">打席 PA</label><input id="pf-pa" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">打數 AB</label><input id="pf-ab" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">得分 R</label><input id="pf-r" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-emerald-400 font-bold">安打 H</label><input id="pf-h" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">二安 2B</label><input id="pf-2b" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">三安 3B</label><input id="pf-3b" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-amber-400 font-bold">全壘打 HR</label><input id="pf-hr" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-amber-300 font-bold">打點 RBI</label><input id="pf-rbi" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">四壞 BB</label><input id="pf-bb" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">觸身 HBP</label><input id="pf-hbp" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">三振 SO</label><input id="pf-so" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">犧觸 SH</label><input id="pf-sh" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">犧飛 SF</label><input id="pf-sf" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">雙殺 GIDP</label><input id="pf-gidp" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">盜壘 SB</label><input id="pf-sb" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+        </div>
+        <div class="grid grid-cols-4 gap-2 pt-2 border-t border-slate-800 text-xs">
+          <div class="bg-slate-900 p-2 rounded text-center"><span class="text-slate-400 block">打擊率 AVG</span><span id="pf-avg-preview" class="font-black text-amber-400 text-sm">.000</span></div>
+          <div class="bg-slate-900 p-2 rounded text-center"><span class="text-slate-400 block">上壘率 OBP</span><span id="pf-obp-preview" class="font-black text-sky-400 text-sm">.000</span></div>
+          <div class="bg-slate-900 p-2 rounded text-center"><span class="text-slate-400 block">長打率 SLG</span><span id="pf-slg-preview" class="font-black text-purple-400 text-sm">.000</span></div>
+          <div class="bg-slate-900 p-2 rounded text-center"><span class="text-slate-400 block">攻擊指數 OPS</span><span id="pf-ops-preview" class="font-black text-emerald-400 text-sm">.000</span></div>
+        </div>
+      </div>
+
+      <div class="bg-slate-950/80 p-4 rounded-xl border border-slate-800 space-y-3">
+        <div class="flex items-center justify-between">
+          <h4 class="text-xs font-black text-rose-400"><i class="fa-solid fa-baseball mr-1"></i>投球基礎數據（IP 支援 .1 / .2 三進位）</h4>
+          <span class="text-[11px] text-slate-400">ERA / WHIP 自動計算</span>
+        </div>
+        <div class="grid grid-cols-3 sm:grid-cols-7 gap-2 text-xs">
+          <div><label class="text-slate-400">投球局數 IP</label><input id="pf-ip" type="number" step="0.1" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">被安打 H</label><input id="pf-h_p" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">自責分 ER</label><input id="pf-er" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">四壞 BB</label><input id="pf-bb_p" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">奪三振 SO</label><input id="pf-so_p" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div><label class="text-slate-400">勝投 W</label><input id="pf-w" type="number" min="0" value="0" oninput="recalcFormRates()" class="w-full bg-slate-900 border border-slate-700 rounded p-1.5 text-white"/></div>
+          <div class="bg-slate-900 p-1.5 rounded text-center flex flex-col justify-center">
+            <span class="text-[10px] text-slate-400">ERA / WHIP</span>
+            <span id="pf-era-preview" class="font-black text-rose-400 text-xs">0.00 / 0.00</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex justify-end gap-2 pt-2">
+        <button onclick="closePlayerFormModal()" class="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-sm font-bold">取消</button>
+        <button onclick="savePlayerForm()" class="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-black">儲存球員資料</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 視窗 2：戰術盤指派球員 Modal -->
+  <div id="slotPickerModal" class="fixed inset-0 bg-black/75 z-50 hidden flex items-center justify-center p-4">
+    <div class="glass bg-slate-900 rounded-2xl max-w-lg w-full p-5 space-y-4 border border-slate-700">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+        <h3 id="slotPickerTitle" class="text-base font-black text-white">指派球員</h3>
+        <button onclick="closeSlotPickerModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      </div>
+      <div id="slotPickerOptions" class="space-y-2 max-h-96 overflow-y-auto pr-1"></div>
+    </div>
+  </div>
+
+  <!-- 視窗 3：新增比賽 Modal -->
+  <div id="newGameModal" class="fixed inset-0 bg-black/75 z-50 hidden flex items-center justify-center p-4">
+    <div class="glass bg-slate-900 rounded-2xl max-w-md w-full p-5 space-y-4 border border-slate-700">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+        <h3 class="text-base font-black text-white">建立新比賽場次</h3>
+        <button onclick="closeNewGameModal()" class="text-slate-400 hover:text-white text-xl">&times;</button>
+      </div>
+      <div class="space-y-3 text-sm">
+        <div>
+          <label class="text-xs text-slate-400">比賽日期</label>
+          <input id="ng-date" type="date" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-slate-400">對手學校 / 球隊名稱 *</label>
+          <input id="ng-opponent" type="text" placeholder="例：虎尾科大" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        </div>
+        <div>
+          <label class="text-xs text-slate-400">盃賽 / 聯賽名稱</label>
+          <input id="ng-tournament" type="text" value="UBL 大專棒球聯賽" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white" />
+        </div>
+        <div class="flex items-center gap-2 pt-1">
+          <input id="ng-copyLineup" type="checkbox" checked class="rounded" />
+          <label for="ng-copyLineup" class="text-xs text-slate-300">自動帶入目前戰術盤的所有先發打序與投手</label>
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button onclick="closeNewGameModal()" class="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-bold">取消</button>
+        <button onclick="createNewGameConfirm()" class="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-black">建立比賽</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastBox" class="fixed bottom-5 right-5 z-50 space-y-2"></div>
+
+  <!-- ==================== 完整 JavaScript + Firebase + OR 整數規劃求解器 ==================== -->
+  <script>
+    const DEFAULT_FIREBASE_CONFIG = {
+      apiKey: "AIzaSyByQPVgiB3PpS4ANtjGzry0dkBbe49EY7Y",
+      authDomain: "yuntechbaseball-b1cf1.firebaseapp.com",
+      projectId: "yuntechbaseball-b1cf1",
+      storageBucket: "yuntechbaseball-b1cf1.firebasestorage.app"
+    };
+
+    const STORAGE_KEY = 'YUNTECH_BASEBALL_2026_V6_OR';
+    const ALL_POSITIONS = ['P', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF', 'DH', 'TWP'];
+    const LINEUP_9_POS = ['C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF', 'DH', 'P'];
+    const FIELD_8_POS = ['C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'];
+
+    let db = null;
+    let auth = null;
+    let currentUser = null;
+    let isCloudConnected = false;
+
+    let state = {
+      players: [],
+      fieldAssignments: { P:null, C:null, '1B':null, '2B':null, '3B':null, SS:null, LF:null, CF:null, RF:null, DH:null },
+      battingOrder: Array.from({ length: 9 }, () => ({ playerId: null, pos: null })),
+      games: [],
+      activeGameId: null,
+      displayMode: 'table',
+      formSelectedPos: ['C']
+    };
+
+    function num(v) { const n = parseFloat(v); return Number.isFinite(n) ? n : 0; }
+    function ipToOuts(ip) {
+      const val = num(ip);
+      const whole = Math.floor(val + 1e-6);
+      const dec = Math.round((val - whole) * 10);
+      return whole * 3 + (dec === 1 ? 1 : dec === 2 ? 2 : 0);
+    }
+    function outsToIpDisplay(outs) {
+      const o = Math.max(0, Math.round(num(outs)));
+      return `${Math.floor(o / 3)}.${o % 3}`;
+    }
+    function fmtAvg(v) {
+      const n = num(v);
+      return n >= 1 ? n.toFixed(3) : n.toFixed(3).replace(/^0/, '');
+    }
+
+    function showToast(msg, type = 'info') {
+      const box = document.getElementById('toastBox');
+      const el = document.createElement('div');
+      const bg = type === 'error' ? 'bg-rose-600' : 'bg-emerald-600';
+      el.className = `${bg} text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-lg transition-all`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    // ==================== Firebase 初始化與即時同步 ====================
+    function initFirebaseCloud() {
+      const badge = document.getElementById('cloudStatusBadge');
+      try {
+        if (!firebase.apps.length) firebase.initializeApp(DEFAULT_FIREBASE_CONFIG);
+        auth = firebase.auth();
+        db = firebase.firestore();
+
+        auth.onAuthStateChanged(async user => {
+          currentUser = user;
+          updateAuthButtons();
+          if (user && db) {
+            try {
+              const snap = await db.collection('yuntech_baseball').doc('team_state_2026').get();
+              if (!snap.exists && state.players.length > 0) {
+                await saveState();
+                showToast('已自動將本機球員名單同步備份至雲端！');
+              }
+            } catch (e) {}
+          }
+        });
+
+        db.collection('yuntech_baseball').doc('team_state_2026').onSnapshot(doc => {
+          isCloudConnected = true;
+          badge.textContent = '🟢 雲端即時同步中';
+          badge.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950 text-emerald-400 border border-emerald-700';
+          if (doc.exists) {
+            const data = doc.data();
+            state.players = Array.isArray(data.players) ? data.players : [];
+            if (data.fieldAssignments) state.fieldAssignments = data.fieldAssignments;
+            if (Array.isArray(data.battingOrder) && data.battingOrder.length >= 1) state.battingOrder = data.battingOrder;
+            if (Array.isArray(data.games)) state.games = data.games;
+            state.activeGameId = data.activeGameId || (state.games[0]?.id ?? null);
+            enforceNoDuplicatePlayers();
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+            renderAll();
+          }
+        }, err => {
+          console.error(err);
+          badge.textContent = '🔴 雲端連線異常';
+          badge.className = 'px-2 py-0.5 rounded text-[10px] font-bold bg-rose-950 text-rose-400';
+        });
+      } catch (err) { console.error('Firebase init error:', err); }
+    }
+
+    function updateAuthButtons() {
+      const btn = document.getElementById('authBtn');
+      const hint = document.getElementById('roleHintText');
+      if (currentUser) {
+        btn.innerHTML = `<i class="fa-solid fa-right-from-bracket mr-1"></i>登出 (${currentUser.email.split('@')[0]})`;
+        btn.className = 'px-3.5 py-2 rounded-lg text-sm font-bold bg-emerald-700 hover:bg-rose-700 text-white shadow';
+        btn.onclick = () => { auth.signOut(); showToast('已登出管理員帳號'); };
+        hint.textContent = `管理員模式 (${currentUser.email.split('@')[0]})`;
+        hint.className = 'text-xs text-emerald-400 font-bold mt-1';
+      } else {
+        btn.innerHTML = `<i class="fa-solid fa-user-lock mr-1"></i>管理員登入`;
+        btn.className = 'px-3.5 py-2 rounded-lg text-sm font-bold bg-sky-600 hover:bg-sky-500 text-white shadow';
+        btn.onclick = openCloudAuthModal;
+        hint.textContent = '雲端唯讀模式 (登入後可修改)';
+        hint.className = 'text-xs text-amber-400 mt-1';
+      }
+    }
+
+    function canModifyData() {
+      if (isCloudConnected && !currentUser) {
+        showToast('請先點選「管理員登入」才能新增或修改資料！', 'error');
+        openCloudAuthModal();
+        return false;
+      }
+      return true;
+    }
+
+    window.openCloudAuthModal = function() {
+      document.getElementById('cloudAuthModal').classList.remove('hidden');
+      setTimeout(() => document.getElementById('login-email').focus(), 50);
+    };
+    window.closeCloudAuthModal = () => document.getElementById('cloudAuthModal').classList.add('hidden');
+
+    window.handleFirebaseLogin = async function() {
+      if (!auth) { showToast('雲端服務尚未初始化完成', 'error'); return; }
+      const email = document.getElementById('login-email').value.trim();
+      const pwd = document.getElementById('login-password').value;
+      if (!email || !pwd) { showToast('請輸入管理員信箱與密碼！', 'error'); return; }
+      try {
+        await auth.signInWithEmailAndPassword(email, pwd);
+        closeCloudAuthModal();
+        showToast('管理員登入成功！');
+      } catch (err) {
+        showToast('登入失敗：帳號或密碼錯誤 (' + (err.code || '') + ')', 'error');
+      }
+    };
+
+    // ==================== 防分身與狀態儲存 ====================
+    function enforceNoDuplicatePlayers() {
+      const validIds = new Set(state.players.map(p => p.id));
+      const seenBatterIds = new Set();
+      const seenFieldPos = new Set();
+
+      if (!Array.isArray(state.battingOrder) || state.battingOrder.length < 1) {
+        state.battingOrder = Array.from({ length: 9 }, () => ({ playerId: null, pos: null }));
+      }
+
+      state.battingOrder.forEach(slot => {
+        if (!slot.playerId || !validIds.has(slot.playerId) || !slot.pos) {
+          slot.playerId = null; slot.pos = null; return;
+        }
+        const isDH = (slot.pos === 'DH');
+        if (seenBatterIds.has(slot.playerId) || (!isDH && seenFieldPos.has(slot.pos))) {
+          slot.playerId = null; slot.pos = null;
+        } else {
+          seenBatterIds.add(slot.playerId);
+          if (!isDH) seenFieldPos.add(slot.pos);
+        }
+      });
+
+      let currentPitcher = state.fieldAssignments.P;
+      if (currentPitcher && !validIds.has(currentPitcher)) currentPitcher = null;
+      if (currentPitcher) {
+        const occupiedAsFielder = state.battingOrder.find(s => s.playerId === currentPitcher && FIELD_8_POS.includes(s.pos));
+        if (occupiedAsFielder) currentPitcher = null;
+      }
+
+      const batterPitcher = state.battingOrder.find(s => s.playerId && s.pos === 'P');
+      if (batterPitcher) currentPitcher = batterPitcher.playerId;
+
+      state.fieldAssignments = { P: currentPitcher, C: null, '1B': null, '2B': null, '3B': null, SS: null, LF: null, CF: null, RF: null, DH: null };
+      state.battingOrder.forEach(slot => {
+        if (slot.playerId && slot.pos) {
+          if (slot.pos === 'DH') {
+            if (!state.fieldAssignments.DH) state.fieldAssignments.DH = slot.playerId;
+          } else {
+            state.fieldAssignments[slot.pos] = slot.playerId;
+          }
+        }
+      });
+    }
+
+    async function saveState() {
+      enforceNoDuplicatePlayers();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      renderAll();
+
+      if (db && currentUser) {
+        try {
+          await db.collection('yuntech_baseball').doc('team_state_2026').set({
+            players: state.players,
+            fieldAssignments: state.fieldAssignments,
+            battingOrder: state.battingOrder,
+            games: state.games,
+            activeGameId: state.activeGameId,
+            updatedAt: new Date().toISOString(),
+            updatedBy: currentUser.email
+          });
+        } catch (err) {
+          console.error(err);
+          showToast('雲端寫入失敗，請確認 Firestore Rules 權限', 'error');
+        }
+      }
+    }
+
+    function loadLocalFallback() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          state.players = Array.isArray(parsed.players) ? parsed.players : [];
+          if (parsed.fieldAssignments) state.fieldAssignments = parsed.fieldAssignments;
+          if (Array.isArray(parsed.battingOrder) && parsed.battingOrder.length >= 1) state.battingOrder = parsed.battingOrder;
+          if (Array.isArray(parsed.games)) state.games = parsed.games;
+          state.activeGameId = parsed.activeGameId || (state.games[0]?.id ?? null);
+        }
+        enforceNoDuplicatePlayers();
+      } catch (e) { console.error(e); }
+    }
+
+    // ==================== 計算球員「基礎數據 + 單場比賽數據」 ====================
+    function getPlayerCombinedStats(player) {
+      const b = player.baseStats || {};
+      const t = {
+        g: num(b.g), pa: num(b.pa), ab: num(b.ab), r: num(b.r), h: num(b.h),
+        d2b: num(b.d2b), t3b: num(b.t3b), hr: num(b.hr), rbi: num(b.rbi),
+        bb: num(b.bb), hbp: num(b.hbp), so: num(b.so), sh: num(b.sh),
+        sf: num(b.sf), gidp: num(b.gidp), sb: num(b.sb),
+        outs: ipToOuts(b.ip), h_p: num(b.h_p), er: num(b.er),
+        bb_p: num(b.bb_p), so_p: num(b.so_p), w: num(b.w)
+      };
+
+      state.games.forEach(gm => {
+        const bs = gm.batterStats && gm.batterStats[player.id];
+        const ps = gm.pitcherStats && gm.pitcherStats[player.id];
+        let played = false;
+        if (bs) {
+          played = true;
+          t.pa += num(bs.pa); t.ab += num(bs.ab); t.r += num(bs.r); t.h += num(bs.h);
+          t.d2b += num(bs.d2b); t.t3b += num(bs.t3b); t.hr += num(bs.hr); t.rbi += num(bs.rbi);
+          t.bb += num(bs.bb); t.hbp += num(bs.hbp); t.so += num(bs.so); t.sh += num(bs.sh);
+          t.sf += num(bs.sf); t.gidp += num(bs.gidp); t.sb += num(bs.sb);
+        }
+        if (ps) {
+          played = true;
+          t.outs += ipToOuts(ps.ip); t.h_p += num(ps.h_p); t.er += num(ps.er);
+          t.bb_p += num(ps.bb_p); t.so_p += num(ps.so_p); t.w += num(ps.w);
+        }
+        if (played) t.g += 1;
+      });
+
+      const singles = Math.max(0, t.h - t.d2b - t.t3b - t.hr);
+      const tb = singles + t.d2b * 2 + t.t3b * 3 + t.hr * 4;
+      t.avg = t.ab > 0 ? t.h / t.ab : 0;
+      const obpDenom = t.ab + t.bb + t.hbp + t.sf;
+      t.obp = obpDenom > 0 ? (t.h + t.bb + t.hbp) / obpDenom : 0;
+      t.slg = t.ab > 0 ? tb / t.ab : 0;
+      t.ops = t.obp + t.slg;
+
+      const realIp = t.outs / 3;
+      t.ipDisplay = outsToIpDisplay(t.outs);
+      t.era = realIp > 0 ? (t.er * 9) / realIp : 0;
+      t.whip = realIp > 0 ? (t.h_p + t.bb_p) / realIp : 0;
+      return t;
+    }
+
+    function switchTab(tab) {
+      ['roster', 'tactics', 'games'].forEach(t => {
+        document.getElementById(`view-${t}`).classList.toggle('hidden', t !== tab);
+        const btn = document.getElementById(`tabBtn-${t}`);
+        btn.className = t === tab
+          ? 'px-3.5 py-2 rounded-lg text-sm font-bold bg-emerald-600 text-white'
+          : 'px-3.5 py-2 rounded-lg text-sm font-bold bg-slate-800 text-slate-300 hover:bg-slate-700';
+      });
+      renderAll();
+    }
+
+    function setDisplayMode(mode) {
+      state.displayMode = mode;
+      document.getElementById('modeBtn-table').className = mode === 'table' ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white' : 'px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300';
+      document.getElementById('modeBtn-cards').className = mode === 'cards' ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 text-white' : 'px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300';
+      renderRoster();
+    }
+
+    // ==================== 頂部看板與球員列表 ====================
+    function renderSummaryBar() {
+      document.getElementById('stat-total').textContent = state.players.length;
+      let pCnt = 0, fCnt = 0, twpCnt = 0;
+      let sumH = 0, sumAB = 0, sumOBP_N = 0, sumOBP_D = 0, sumTB = 0;
+      let sumER = 0, sumOuts = 0, sumWHIP_N = 0;
+
+      state.players.forEach(p => {
+        const pos = p.positions || [p.pos || 'C'];
+        const hasP = pos.includes('P');
+        const hasField = pos.some(x => !['P', 'TWP'].includes(x));
+        if (pos.includes('TWP') || (hasP && hasField)) twpCnt++;
+        else if (hasP) pCnt++;
+        else fCnt++;
+
+        const s = getPlayerCombinedStats(p);
+        sumH += s.h; sumAB += s.ab;
+        sumOBP_N += (s.h + s.bb + s.hbp);
+        sumOBP_D += (s.ab + s.bb + s.hbp + s.sf);
+        const s1b = Math.max(0, s.h - s.d2b - s.t3b - s.hr);
+        sumTB += (s1b + s.d2b * 2 + s.t3b * 3 + s.hr * 4);
+        sumER += s.er; sumOuts += s.outs; sumWHIP_N += (s.h_p + s.bb_p);
+      });
+
+      document.getElementById('stat-posSplit').textContent = `${pCnt} / ${fCnt} / ${twpCnt}`;
+      const teamAvg = sumAB > 0 ? sumH / sumAB : 0;
+      const teamObp = sumOBP_D > 0 ? sumOBP_N / sumOBP_D : 0;
+      const teamSlg = sumAB > 0 ? sumTB / sumAB : 0;
+      document.getElementById('stat-teamAvg').textContent = fmtAvg(teamAvg);
+      document.getElementById('stat-teamOps').textContent = `(OPS ${fmtAvg(teamObp + teamSlg)})`;
+
+      const teamIp = sumOuts / 3;
+      const teamEra = teamIp > 0 ? (sumER * 9) / teamIp : 0;
+      const teamWhip = teamIp > 0 ? sumWHIP_N / teamIp : 0;
+      document.getElementById('stat-teamEra').textContent = teamEra.toFixed(2);
+      document.getElementById('stat-teamWhip').textContent = `(WHIP ${teamWhip.toFixed(2)})`;
+    }
+
+    function renderRoster() {
+      const emptyBox = document.getElementById('emptyRosterBox');
+      const cardsBox = document.getElementById('rosterCardsContainer');
+      const tableBox = document.getElementById('rosterTableContainer');
+
+      if (state.players.length === 0) {
+        emptyBox.classList.remove('hidden'); cardsBox.classList.add('hidden'); tableBox.classList.add('hidden'); return;
+      }
+      emptyBox.classList.add('hidden');
+
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+      const posF = document.getElementById('posFilter').value;
+      const sortVal = document.getElementById('sortSelect').value;
+
+      let list = state.players.filter(p => {
+        const posArr = p.positions || [p.pos || 'C'];
+        const matchQ = !q || p.name.toLowerCase().includes(q) || String(p.number).includes(q);
+        const matchPos = posF === 'ALL' ? true : posF === 'MULTI' ? posArr.length >= 2 : posArr.includes(posF);
+        return matchQ && matchPos;
+      });
+
+      list.sort((a, b) => {
+        const sa = getPlayerCombinedStats(a), sb = getPlayerCombinedStats(b);
+        if (sortVal === 'number-asc') return num(a.number) - num(b.number);
+        if (sortVal === 'avg-desc') return sb.avg - sa.avg;
+        if (sortVal === 'ops-desc') return sb.ops - sa.ops;
+        if (sortVal === 'h-desc') return sb.h - sa.h;
+        if (sortVal === 'hr-desc') return sb.hr - sa.hr;
+        if (sortVal === 'rbi-desc') return sb.rbi - sa.rbi;
+        if (sortVal === 'era-asc') return (sa.outs > 0 ? sa.era : 999) - (sb.outs > 0 ? sb.era : 999);
+        if (sortVal === 'so_p-desc') return sb.so_p - sa.so_p;
+        return 0;
+      });
+
+      if (state.displayMode === 'cards') {
+        cardsBox.classList.remove('hidden'); tableBox.classList.add('hidden');
+        cardsBox.innerHTML = list.map(p => {
+          const s = getPlayerCombinedStats(p);
+          const posBadges = (p.positions || ['C']).map((pos, idx) =>
+            `<span class="px-2 py-0.5 rounded text-[11px] font-bold ${idx === 0 ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300'}">${pos}</span>`
+          ).join(' ');
+          return `
+            <div class="glass rounded-2xl p-4 space-y-3 border border-slate-800 hover:border-emerald-500/50 transition">
+              <div class="flex items-start justify-between">
+                <div class="flex items-center gap-3">
+                  <div class="w-12 h-12 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center text-lg font-black text-amber-400">#${p.number}</div>
+                  <div>
+                    <div class="font-black text-base text-white">${p.name}</div>
+                    <div class="text-xs text-slate-400">雲科棒球隊 · ${p.throws}投${p.bats}打</div>
+                    <div class="flex flex-wrap gap-1 mt-1">${posBadges}</div>
+                  </div>
+                </div>
+                <div class="flex gap-1">
+                  <button onclick="openPlayerFormModal('edit','${p.id}')" class="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"><i class="fa-solid fa-pen"></i></button>
+                  <button onclick="deletePlayer('${p.id}')" class="p-1.5 rounded bg-rose-950/60 hover:bg-rose-800 text-rose-300 text-xs"><i class="fa-solid fa-trash"></i></button>
+                </div>
+              </div>
+              <div class="grid grid-cols-4 gap-1.5 bg-slate-900/90 p-2.5 rounded-xl text-center text-xs">
+                <div><span class="text-slate-400 block text-[10px]">AVG</span><span class="font-black text-amber-400">${fmtAvg(s.avg)}</span></div>
+                <div><span class="text-slate-400 block text-[10px]">OBP</span><span class="font-black text-sky-400">${fmtAvg(s.obp)}</span></div>
+                <div><span class="text-slate-400 block text-[10px]">SLG</span><span class="font-black text-purple-400">${fmtAvg(s.slg)}</span></div>
+                <div><span class="text-slate-400 block text-[10px]">OPS</span><span class="font-black text-emerald-400">${fmtAvg(s.ops)}</span></div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } else {
+        cardsBox.classList.add('hidden'); tableBox.classList.remove('hidden');
+        document.getElementById('rosterTableBody').innerHTML = list.map(p => {
+          const s = getPlayerCombinedStats(p);
+          const posStr = (p.positions || ['C']).join(' / ');
+          return `
+            <tr class="hover:bg-slate-800/50">
+              <td class="p-3 sticky left-0 bg-slate-900 font-bold text-white">#${p.number} ${p.name}</td>
+              <td class="p-3"><span class="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/50 font-bold">${posStr}</span></td>
+              <td class="p-3 text-slate-400">${p.throws}/${p.bats}</td>
+              <td class="p-2.5 text-center">${s.g}</td><td class="p-2.5 text-center">${s.pa}</td><td class="p-2.5 text-center">${s.ab}</td>
+              <td class="p-2.5 text-center">${s.r}</td><td class="p-2.5 text-center font-bold text-emerald-400">${s.h}</td>
+              <td class="p-2.5 text-center">${s.d2b}</td><td class="p-2.5 text-center">${s.t3b}</td>
+              <td class="p-2.5 text-center font-bold text-amber-400">${s.hr}</td><td class="p-2.5 text-center font-bold text-amber-300">${s.rbi}</td>
+              <td class="p-2.5 text-center">${s.bb}</td><td class="p-2.5 text-center">${s.hbp}</td><td class="p-2.5 text-center">${s.so}</td>
+              <td class="p-2.5 text-center">${s.sh}</td><td class="p-2.5 text-center">${s.sf}</td><td class="p-2.5 text-center">${s.gidp}</td><td class="p-2.5 text-center">${s.sb}</td>
+              <td class="p-2.5 text-center bg-slate-900/60 font-bold text-amber-400">${fmtAvg(s.avg)}</td>
+              <td class="p-2.5 text-center bg-slate-900/60 font-bold text-sky-300">${fmtAvg(s.obp)}</td>
+              <td class="p-2.5 text-center bg-slate-900/60 font-bold text-purple-300">${fmtAvg(s.slg)}</td>
+              <td class="p-2.5 text-center bg-slate-900/60 font-bold text-emerald-300">${fmtAvg(s.ops)}</td>
+              <td class="p-2.5 text-center border-l border-slate-800">${s.outs > 0 ? s.ipDisplay : '-'}</td>
+              <td class="p-2.5 text-center font-bold text-rose-400">${s.outs > 0 ? s.era.toFixed(2) : '-'}</td>
+              <td class="p-2.5 text-center">${s.outs > 0 ? s.whip.toFixed(2) : '-'}</td>
+              <td class="p-2.5 text-center">${s.outs > 0 ? s.w : '-'}</td>
+              <td class="p-2.5 text-center">${s.outs > 0 ? s.so_p : '-'}</td>
+              <td class="p-3 text-right space-x-1">
+                <button onclick="openPlayerFormModal('edit','${p.id}')" class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"><i class="fa-solid fa-pen"></i></button>
+                <button onclick="deletePlayer('${p.id}')" class="px-2 py-1 rounded bg-rose-950/70 hover:bg-rose-800 text-rose-300"><i class="fa-solid fa-trash"></i></button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    // ==================== 新增 / 編輯球員表單 ====================
+    function renderPosMultiPicker() {
+      const box = document.getElementById('posMultiPicker');
+      box.innerHTML = ALL_POSITIONS.map(pos => {
+        const idx = state.formSelectedPos.indexOf(pos);
+        const active = idx !== -1;
+        return `
+          <button type="button" onclick="toggleFormPos('${pos}')"
+            class="px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+              active ? (idx === 0 ? 'bg-emerald-600 border-emerald-400 text-white shadow' : 'bg-sky-700 border-sky-400 text-white')
+                     : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+            }">
+            ${pos} ${active ? (idx === 0 ? '(主)' : `(副${idx})`) : ''}
+          </button>
+        `;
+      }).join('');
+      document.getElementById('selectedPosPreview').textContent = `已選：${state.formSelectedPos.join(' → ')}`;
+    }
+
+    function toggleFormPos(pos) {
+      const idx = state.formSelectedPos.indexOf(pos);
+      if (idx !== -1) {
+        if (state.formSelectedPos.length > 1) state.formSelectedPos.splice(idx, 1);
+      } else {
+        state.formSelectedPos.push(pos);
+      }
+      renderPosMultiPicker();
+    }
+
+    function recalcFormRates() {
+      const ab = num(document.getElementById('pf-ab').value);
+      const h = num(document.getElementById('pf-h').value);
+      const d2b = num(document.getElementById('pf-2b').value);
+      const t3b = num(document.getElementById('pf-3b').value);
+      const hr = num(document.getElementById('pf-hr').value);
+      const bb = num(document.getElementById('pf-bb').value);
+      const hbp = num(document.getElementById('pf-hbp').value);
+      const sf = num(document.getElementById('pf-sf').value);
+      const s1b = Math.max(0, h - d2b - t3b - hr);
+      const tb = s1b + d2b * 2 + t3b * 3 + hr * 4;
+      const avg = ab > 0 ? h / ab : 0;
+      const obpD = ab + bb + hbp + sf;
+      const obp = obpD > 0 ? (h + bb + hbp) / obpD : 0;
+      const slg = ab > 0 ? tb / ab : 0;
+
+      document.getElementById('pf-avg-preview').textContent = fmtAvg(avg);
+      document.getElementById('pf-obp-preview').textContent = fmtAvg(obp);
+      document.getElementById('pf-slg-preview').textContent = fmtAvg(slg);
+      document.getElementById('pf-ops-preview').textContent = fmtAvg(obp + slg);
+
+      const outs = ipToOuts(document.getElementById('pf-ip').value);
+      const realIp = outs / 3;
+      const er = num(document.getElementById('pf-er').value);
+      const hp = num(document.getElementById('pf-h_p').value);
+      const bbp = num(document.getElementById('pf-bb_p').value);
+      document.getElementById('pf-era-preview').textContent = `${(realIp > 0 ? (er * 9) / realIp : 0).toFixed(2)} / ${(realIp > 0 ? (hp + bbp) / realIp : 0).toFixed(2)}`;
+    }
+
+    window.openPlayerFormModal = function(mode, playerId = null) {
+      if (!canModifyData()) return;
+      const modal = document.getElementById('playerFormModal');
+      document.getElementById('editPlayerId').value = playerId || '';
+      if (mode === 'edit' && playerId) {
+        const p = state.players.find(x => x.id === playerId);
+        if (!p) return;
+        document.getElementById('modalTitle').textContent = `編輯雲科球員：#${p.number} ${p.name}`;
+        document.getElementById('pf-name').value = p.name;
+        document.getElementById('pf-number').value = p.number;
+        document.getElementById('pf-throws').value = p.throws || 'R';
+        document.getElementById('pf-bats').value = p.bats || 'R';
+        state.formSelectedPos = [...(p.positions || ['C'])];
+        const b = p.baseStats || {};
+        ['g','pa','ab','r','h','hr','rbi','bb','hbp','so','sh','sf','gidp','sb','ip','h_p','er','bb_p','so_p','w'].forEach(k => {
+          const el = document.getElementById(`pf-${k}`); if (el) el.value = num(b[k]);
+        });
+        document.getElementById('pf-2b').value = num(b.d2b);
+        document.getElementById('pf-3b').value = num(b.t3b);
+      } else {
+        document.getElementById('modalTitle').textContent = '新增雲科棒球隊球員';
+        document.getElementById('pf-name').value = '';
+        document.getElementById('pf-number').value = '';
+        document.getElementById('pf-throws').value = 'R';
+        document.getElementById('pf-bats').value = 'R';
+        state.formSelectedPos = ['C'];
+        ['g','pa','ab','r','h','2b','3b','hr','rbi','bb','hbp','so','sh','sf','gidp','sb','ip','h_p','er','bb_p','so_p','w'].forEach(k => {
+          const el = document.getElementById(`pf-${k}`); if (el) el.value = 0;
+        });
+      }
+      renderPosMultiPicker(); recalcFormRates(); modal.classList.remove('hidden');
+    };
+    window.closePlayerFormModal = () => document.getElementById('playerFormModal').classList.add('hidden');
+
+    window.savePlayerForm = function() {
+      if (!canModifyData()) return;
+      const name = document.getElementById('pf-name').value.trim();
+      const number = document.getElementById('pf-number').value.trim();
+      if (!name || number === '') { showToast('請填寫球員姓名與背號！', 'error'); return; }
+      const baseStats = {
+        g: num(document.getElementById('pf-g').value), pa: num(document.getElementById('pf-pa').value),
+        ab: num(document.getElementById('pf-ab').value), r: num(document.getElementById('pf-r').value),
+        h: num(document.getElementById('pf-h').value), d2b: num(document.getElementById('pf-2b').value),
+        t3b: num(document.getElementById('pf-3b').value), hr: num(document.getElementById('pf-hr').value),
+        rbi: num(document.getElementById('pf-rbi').value), bb: num(document.getElementById('pf-bb').value),
+        hbp: num(document.getElementById('pf-hbp').value), so: num(document.getElementById('pf-so').value),
+        sh: num(document.getElementById('pf-sh').value), sf: num(document.getElementById('pf-sf').value),
+        gidp: num(document.getElementById('pf-gidp').value), sb: num(document.getElementById('pf-sb').value),
+        ip: num(document.getElementById('pf-ip').value), h_p: num(document.getElementById('pf-h_p').value),
+        er: num(document.getElementById('pf-er').value), bb_p: num(document.getElementById('pf-bb_p').value),
+        so_p: num(document.getElementById('pf-so_p').value), w: num(document.getElementById('pf-w').value)
+      };
+      const editId = document.getElementById('editPlayerId').value;
+      if (editId) {
+        const p = state.players.find(x => x.id === editId);
+        if (p) {
+          p.name = name; p.number = num(number);
+          p.throws = document.getElementById('pf-throws').value;
+          p.bats = document.getElementById('pf-bats').value;
+          p.positions = [...state.formSelectedPos];
+          p.baseStats = baseStats;
+        }
+        showToast(`已更新 #${number} ${name}`);
+      } else {
+        state.players.push({
+          id: 'p_' + Date.now(), name, number: num(number), team: '雲科棒球隊',
+          throws: document.getElementById('pf-throws').value,
+          bats: document.getElementById('pf-bats').value,
+          positions: [...state.formSelectedPos], baseStats
+        });
+        showToast(`已新增雲科球員 #${number} ${name}`);
+      }
+      closePlayerFormModal(); saveState();
+    };
+
+    window.deletePlayer = function(id) {
+      if (!canModifyData()) return;
+      const p = state.players.find(x => x.id === id);
+      if (!p || !confirm(`確定要刪除 #${p.number} ${p.name} 嗎？`)) return;
+      state.players = state.players.filter(x => x.id !== id);
+      saveState(); showToast('已刪除球員');
+    };
+
+    // ==================== 戰術盤與自由棒次打序 ====================
+    function renderTactics() {
+      enforceNoDuplicatePlayers();
+      const countLabel = document.getElementById('lineupCountLabel');
+      if (countLabel) countLabel.textContent = state.battingOrder.length;
+
+      const nodesBox = document.getElementById('fieldNodesBox');
+      const fieldPosList = ['LF', 'CF', 'RF', 'SS', '2B', '3B', '1B', 'P', 'C', 'DH'];
+      nodesBox.innerHTML = fieldPosList.map(pos => {
+        const pid = state.fieldAssignments[pos];
+        const p = state.players.find(x => x.id === pid);
+        return `
+          <div onclick="openFieldSlotPicker('${pos}')" class="pos-node pos-${pos}">
+            <div class="px-2 py-1 rounded-lg text-xs font-bold shadow-md border ${
+              p ? 'bg-slate-900/95 border-emerald-400 text-white' : 'bg-slate-900/75 border-slate-600 text-slate-300'
+            }">
+              <div class="text-[10px] text-emerald-400 font-black">${pos}</div>
+              <div class="truncate max-w-[82px]">${p ? `#${p.number} ${p.name}` : '未指派'}</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      const checkBar = document.getElementById('lineupPosCheckBar');
+      const checkSlots = ['C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF', 'DH/P'];
+      checkBar.innerHTML = checkSlots.map(label => {
+        const idx = state.battingOrder.findIndex(s => label === 'DH/P' ? (s.pos === 'DH' || s.pos === 'P') : s.pos === label);
+        return `<span class="px-2.5 py-1 rounded-lg text-xs font-bold border ${idx !== -1 ? 'bg-emerald-950/90 border-emerald-500 text-emerald-300' : 'bg-slate-900 border-slate-700 text-slate-500'}">${label} ${idx !== -1 ? `✓(${idx + 1}棒)` : '未排'}</span>`;
+      }).join('');
+
+      const orderBox = document.getElementById('battingOrderList');
+      orderBox.innerHTML = state.battingOrder.map((slot, i) => {
+        const p = state.players.find(x => x.id === slot.playerId);
+        const s = p ? getPlayerCombinedStats(p) : null;
+        const posList = p ? Array.from(new Set([...(p.positions || ['C']).filter(x => x !== 'TWP'), 'DH'])) : [];
+        return `
+          <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/85 border border-slate-800">
+            <div class="flex items-center gap-3">
+              <span class="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center">${i + 1}</span>
+              ${p ? `<span class="px-2 py-0.5 rounded bg-emerald-600 text-white text-xs font-black">${slot.pos}</span>
+                     <span class="font-bold text-sm text-white">#${p.number} ${p.name}</span>
+                     <span class="text-[11px] text-slate-400">(${p.bats}打)</span>
+                     <span class="text-xs text-amber-400 font-bold">OPS ${fmtAvg(s.ops)}</span>`
+                  : `<span class="text-xs text-slate-500">點擊右側指派第 ${i + 1} 棒打者與守位</span>`}
+            </div>
+            <div class="flex items-center gap-1.5">
+              ${p && posList.length > 1 ? posList.map(candPos => candPos === slot.pos ? '' : `<button onclick="switchBatterPosInLineup(${i}, '${candPos}')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-sky-700 text-[11px] text-sky-300 font-bold">換${candPos}</button>`).join('') : ''}
+              <button onclick="moveBattingSlot(${i}, -1)" class="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"><i class="fa-solid fa-arrow-up"></i></button>
+              <button onclick="moveBattingSlot(${i}, 1)" class="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"><i class="fa-solid fa-arrow-down"></i></button>
+              <button onclick="openLineupSlotPicker(${i})" class="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold">選派</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // ==================== 核心：0-1 整數規劃 (ILP) 最佳打序與守備排定 ====================
+    window.runILPOptimizer = function() {
+      if (!canModifyData()) return;
+      if (state.players.length === 0) { showToast('請先新增球員！', 'error'); return; }
+      if (typeof solver === 'undefined') { showToast('OR 求解器載入中，請稍候再試', 'error'); return; }
+
+      const targetLen = state.battingOrder.length;
+      const oppHand = document.getElementById('ilpPitcherHand').value; // ALL, R, L
+      const lambda = parseFloat(document.getElementById('ilpLambda').value) || 1.0;
+
+      // 棒次打席與串聯權重 (1~4棒最高)
+      const slotWeights = Array.from({ length: targetLen }, (_, k) => Math.max(0.80, 1.15 - k * 0.03));
+
+      const model = {
+        optimize: 'score',
+        opType: 'max',
+        constraints: {},
+        variables: {},
+        ints: {}
+      };
+
+      // 限制式 1：每個棒次恰好指派 1 人
+      for (let k = 0; k < targetLen; k++) {
+        model.constraints[`slot_${k}`] = { equal: 1 };
+      }
+
+      // 限制式 2：場上 8 大野手守位各恰好 1 人（若總棒次 >= 8）
+      if (targetLen >= 8) {
+        FIELD_8_POS.forEach(pos => {
+          model.constraints[`pos_${pos}`] = { equal: 1 };
+        });
+      }
+
+      // 限制式 3：DH 人數 = 總棒次 - 8（支援第 10 棒、11 棒以上自由增額 DH）
+      if (targetLen >= 9) {
+        model.constraints['pos_DH'] = { equal: targetLen - 8 };
+      }
+
+      // 先發投手獨立指派，避免與 8 大野手分身
+      const pitcher = state.players.find(p => (p.positions || []).includes('P'));
+
+      state.players.forEach(p => {
+        if (pitcher && p.id === pitcher.id) return;
+        model.constraints[`player_${p.id}`] = { max: 1 };
+
+        const s = getPlayerCombinedStats(p);
+        let offense = s.pa > 0 ? s.ops : 0.500;
+
+        // 模擬對戰左/右投優勢加權 (Platoon Advantage)
+        if (oppHand === 'R') {
+          if (p.bats === 'L' || p.bats === 'S') offense *= 1.08;
+        } else if (oppHand === 'L') {
+          if (p.bats === 'R' || p.bats === 'S') offense *= 1.08;
+        }
+
+        const pPositions = p.positions || ['DH'];
+        const validPos = Array.from(new Set([...pPositions.filter(x => FIELD_8_POS.includes(x)), 'DH']));
+
+        validPos.forEach(pos => {
+          const posIdx = pPositions.indexOf(pos);
+          // 守備風險懲罰：主守位 0，副守位 0.05，非專職 DH 0.02
+          const basePenalty = (posIdx === 0) ? 0 : (pos === 'DH' ? 0.02 : 0.05);
+          const defPenalty = lambda * basePenalty;
+
+          for (let k = 0; k < targetLen; k++) {
+            const varName = `x__${p.id}__${pos}__${k}`;
+            model.variables[varName] = {
+              score: (slotWeights[k] * offense) - defPenalty,
+              [`player_${p.id}`]: 1,
+              [`slot_${k}`]: 1,
+              [`pos_${pos}`]: 1
+            };
+            model.ints[varName] = 1;
+          }
+        });
+      });
+
+      const result = solver.Solve(model);
+      if (!result.feasible) {
+        showToast('目前球員守位資格不足以滿足全部 8 大守位限制，請增加球員或補齊守位！', 'error');
+        document.getElementById('ilpScoreBadge').textContent = '無可行解 (Infeasible)';
+        return;
+      }
+
+      const newLineup = Array.from({ length: targetLen }, () => ({ playerId: null, pos: null }));
+      Object.keys(result).forEach(key => {
+        if (key.startsWith('x__') && result[key] === 1) {
+          const [, pid, pos, kStr] = key.split('__');
+          newLineup[parseInt(kStr, 10)] = { playerId: pid, pos: pos };
+        }
+      });
+
+      state.battingOrder = newLineup;
+      state.fieldAssignments.P = pitcher ? pitcher.id : null;
+      document.getElementById('ilpScoreBadge').textContent = `最佳效益值：${result.result.toFixed(3)}`;
+      saveState();
+      showToast(`ILP 整數規劃求解完成！總預期效益值：${result.result.toFixed(3)}`);
+    };
+
+    window.changeLineupSize = function(delta) {
+      if (!canModifyData()) return;
+      if (delta > 0) {
+        state.battingOrder.push({ playerId: null, pos: null });
+        showToast(`已新增第 ${state.battingOrder.length} 棒！`);
+      } else if (delta < 0) {
+        if (state.battingOrder.length <= 1) { showToast('打序至少要保留 1 棒！', 'error'); return; }
+        state.battingOrder.pop();
+        showToast(`已縮減為 ${state.battingOrder.length} 棒`);
+      }
+      saveState();
+    };
+
+    window.switchBatterPosInLineup = function(slotIdx, targetPos) {
+      if (!canModifyData()) return;
+      const curSlot = state.battingOrder[slotIdx];
+      if (!curSlot || !curSlot.playerId) return;
+      const conflictIdx = (targetPos === 'DH') ? -1 : state.battingOrder.findIndex((s, idx) => idx !== slotIdx && s.pos === targetPos);
+      if (conflictIdx === -1) {
+        curSlot.pos = targetPos;
+        if (targetPos === 'P') state.fieldAssignments.P = curSlot.playerId;
+        saveState();
+      } else {
+        const otherSlot = state.battingOrder[conflictIdx];
+        const otherPlayer = state.players.find(x => x.id === otherSlot.playerId);
+        const oldPos = curSlot.pos;
+        if (otherPlayer && ((otherPlayer.positions || []).includes(oldPos) || oldPos === 'DH')) {
+          curSlot.pos = targetPos; otherSlot.pos = oldPos; saveState();
+          showToast(`已完成守位互換 (${oldPos} ⇄ ${targetPos})`);
+        } else {
+          showToast(`守位 ${targetPos} 已被佔用且隊友無法兼守 ${oldPos}`, 'error');
+        }
+      }
+    };
+
+    window.moveBattingSlot = function(idx, dir) {
+      if (!canModifyData()) return;
+      const target = idx + dir;
+      if (target < 0 || target >= state.battingOrder.length) return;
+      const tmp = state.battingOrder[idx];
+      state.battingOrder[idx] = state.battingOrder[target];
+      state.battingOrder[target] = tmp;
+      saveState();
+    };
+
+    window.openLineupSlotPicker = function(slotIdx) {
+      if (!canModifyData()) return;
+      const modal = document.getElementById('slotPickerModal');
+      document.getElementById('slotPickerTitle').textContent = `指派第 ${slotIdx + 1} 棒打者`;
+      const box = document.getElementById('slotPickerOptions');
+      const usedPlayerIds = new Set(state.battingOrder.map((s, i) => i !== slotIdx ? s.playerId : null).filter(Boolean));
+      const usedFieldPos = new Map();
+      state.battingOrder.forEach((s, i) => {
+        if (i !== slotIdx && s.pos && s.pos !== 'DH') usedFieldPos.set(s.pos, i + 1);
+      });
+      const currentPitcherId = state.fieldAssignments.P;
+
+      let html = `<button onclick="assignLineupSlot(${slotIdx}, null, null)" class="w-full text-left p-2.5 rounded-xl bg-rose-950/50 hover:bg-rose-900 text-rose-300 text-xs font-bold">清除此棒次</button>`;
+      state.players.forEach(p => {
+        if (usedPlayerIds.has(p.id)) return;
+        const s = getPlayerCombinedStats(p);
+        const rawPos = p.positions || ['C'];
+        const candidatePos = Array.from(new Set([...rawPos.filter(x => x !== 'TWP'), 'DH']));
+        const isCurrentPitcher = (currentPitcherId === p.id);
+
+        const posButtons = candidatePos.map(pos => {
+          const occupiedBy = (pos !== 'DH') ? usedFieldPos.get(pos) : null;
+          if (occupiedBy) return `<span class="px-2 py-1 rounded bg-slate-800 text-slate-500 text-[11px]">🔒 ${pos} (${occupiedBy}棒)</span>`;
+          if (isCurrentPitcher && FIELD_8_POS.includes(pos)) {
+            return `<button onclick="assignLineupSlot(${slotIdx}, '${p.id}', '${pos}')" class="px-2.5 py-1 rounded bg-amber-600 text-slate-950 text-xs font-bold">從 P 移防 ${pos}</button>`;
+          }
+          const btnLabel = (pos === 'DH' && slotIdx >= 9) ? 'DH/自由打擊' : pos;
+          return `<button onclick="assignLineupSlot(${slotIdx}, '${p.id}', '${pos}')" class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">以 ${btnLabel} 排入</button>`;
+        }).join(' ');
+
+        html += `
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-bold text-sm text-white">#${p.number} ${p.name} <span class="text-xs text-amber-400 ml-1">OPS ${fmtAvg(s.ops)}</span></div>
+              <div class="text-[11px] text-slate-400">可守：${(p.positions || []).join(', ')}</div>
+            </div>
+            <div class="flex flex-wrap gap-1.5">${posButtons}</div>
+          </div>
+        `;
+      });
+      box.innerHTML = html; modal.classList.remove('hidden');
+    };
+
+    window.assignLineupSlot = function(slotIdx, playerId, pos) {
+      if (playerId) {
+        state.battingOrder.forEach((s, i) => { if (i !== slotIdx && s.playerId === playerId) { s.playerId = null; s.pos = null; } });
+        if (FIELD_8_POS.includes(pos) && state.fieldAssignments.P === playerId) state.fieldAssignments.P = null;
+        if (pos === 'P') state.fieldAssignments.P = playerId;
+      }
+      state.battingOrder[slotIdx] = { playerId, pos };
+      closeSlotPickerModal(); saveState();
+    };
+
+    window.openFieldSlotPicker = function(pos) {
+      if (!canModifyData()) return;
+      const modal = document.getElementById('slotPickerModal');
+      document.getElementById('slotPickerTitle').textContent = `指派球場守位：${pos}`;
+      const box = document.getElementById('slotPickerOptions');
+      const eligible = state.players.filter(p => (p.positions || []).includes(pos) || ((pos === 'P' || pos === 'DH') && (p.positions || []).includes('TWP')) || pos === 'DH');
+      let html = `<button onclick="clearFieldPos('${pos}')" class="w-full text-left p-2.5 rounded-xl bg-rose-950/50 text-rose-300 text-xs font-bold">清空 ${pos} 守位</button>`;
+      eligible.forEach(p => {
+        html += `<button onclick="assignFieldPos('${pos}', '${p.id}')" class="w-full text-left p-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-800 flex items-center justify-between"><span class="font-bold text-sm text-white">#${p.number} ${p.name}</span><span class="text-xs text-emerald-400 font-bold">指派鎮守 ${pos}</span></button>`;
+      });
+      box.innerHTML = html; modal.classList.remove('hidden');
+    };
+
+    window.clearFieldPos = function(pos) {
+      if (pos === 'P') state.fieldAssignments.P = null;
+      state.battingOrder.forEach(s => { if (s.pos === pos) { s.playerId = null; s.pos = null; } });
+      closeSlotPickerModal(); saveState();
+    };
+
+    window.assignFieldPos = function(pos, playerId) {
+      if (pos === 'P') {
+        state.battingOrder.forEach(s => { if (s.playerId === playerId && FIELD_8_POS.includes(s.pos)) { s.playerId = null; s.pos = null; } });
+        state.fieldAssignments.P = playerId;
+      } else {
+        if (FIELD_8_POS.includes(pos) && state.fieldAssignments.P === playerId) state.fieldAssignments.P = null;
+        const existingPosSlotIdx = state.battingOrder.findIndex(s => s.pos === pos);
+        const playerCurrentSlotIdx = state.battingOrder.findIndex(s => s.playerId === playerId);
+        const emptySlotIdx = state.battingOrder.findIndex(s => !s.playerId);
+        if (playerCurrentSlotIdx !== -1) state.battingOrder[playerCurrentSlotIdx] = { playerId: null, pos: null };
+        const targetIdx = existingPosSlotIdx !== -1 ? existingPosSlotIdx : (playerCurrentSlotIdx !== -1 ? playerCurrentSlotIdx : emptySlotIdx);
+        if (targetIdx !== -1) state.battingOrder[targetIdx] = { playerId, pos };
+      }
+      closeSlotPickerModal(); saveState();
+    };
+
+    window.closeSlotPickerModal = () => document.getElementById('slotPickerModal').classList.add('hidden');
+
+    window.clearLineup = function() {
+      if (!canModifyData()) return;
+      const len = state.battingOrder.length;
+      state.battingOrder = Array.from({ length: len }, () => ({ playerId: null, pos: null }));
+      state.fieldAssignments = { P:null, C:null, '1B':null, '2B':null, '3B':null, SS:null, LF:null, CF:null, RF:null, DH:null };
+      saveState();
+    };
+
+    // ==================== 單場比賽紀錄 ====================
+    function getCurrentGame() { return state.games.find(g => g.id === state.activeGameId) || null; }
+
+    window.openNewGameModal = function() {
+      if (!canModifyData()) return;
+      document.getElementById('ng-date').value = new Date().toISOString().slice(0, 10);
+      document.getElementById('ng-opponent').value = '';
+      document.getElementById('newGameModal').classList.remove('hidden');
+    };
+    window.closeNewGameModal = () => document.getElementById('newGameModal').classList.add('hidden');
+
+    window.createNewGameConfirm = function() {
+      if (!canModifyData()) return;
+      const opp = document.getElementById('ng-opponent').value.trim();
+      if (!opp) { showToast('請輸入對手名稱！', 'error'); return; }
+      const newGame = {
+        id: 'gm_' + Date.now(),
+        date: document.getElementById('ng-date').value || '2026-11-07',
+        opponent: opp,
+        tournament: document.getElementById('ng-tournament').value.trim() || 'UBL 大專棒球聯賽',
+        ourScores: [0,0,0,0,0,0,0,0,0], oppScores: [0,0,0,0,0,0,0,0,0],
+        lineup: Array.from({ length: state.battingOrder.length }, () => ({ playerId: null, pos: null })),
+        currentPitcherId: null, batterStats: {}, pitcherStats: {}, subLogs: []
+      };
+      if (document.getElementById('ng-copyLineup').checked) copyTacticsIntoGameObject(newGame);
+      state.games.unshift(newGame); state.activeGameId = newGame.id;
+      closeNewGameModal(); saveState();
+    };
+
+    window.changeGameLineupSize = function(delta) {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); if (!gm) return;
+      if (!Array.isArray(gm.lineup)) gm.lineup = [];
+      if (delta > 0) { gm.lineup.push({ playerId: null, pos: 'DH' }); showToast(`本場比賽已擴充至第 ${gm.lineup.length} 棒！`); }
+      else if (delta < 0 && gm.lineup.length > 1) { gm.lineup.pop(); showToast(`本場比賽已縮減至 ${gm.lineup.length} 棒`); }
+      saveState();
+    };
+
+    function ensureBatterStatRow(gm, pid, initPos) {
+      if (!pid) return;
+      if (!gm.batterStats[pid]) gm.batterStats[pid] = { posHistory: initPos ? [initPos] : [], pa:0, ab:0, r:0, h:0, d2b:0, t3b:0, hr:0, rbi:0, bb:0, hbp:0, so:0, sh:0, sf:0, gidp:0, sb:0 };
+      else if (initPos && !gm.batterStats[pid].posHistory.includes(initPos)) gm.batterStats[pid].posHistory.push(initPos);
+    }
+
+    function ensurePitcherStatRow(gm, pid) {
+      if (!pid) return;
+      if (!gm.pitcherStats[pid]) gm.pitcherStats[pid] = { ip: 0, h_p: 0, er: 0, bb_p: 0, so_p: 0, w: 0 };
+    }
+
+    function copyTacticsIntoGameObject(gm) {
+      enforceNoDuplicatePlayers();
+      gm.lineup = state.battingOrder.map(s => ({ playerId: s.playerId, pos: s.pos }));
+      gm.lineup.forEach(s => { if (s.playerId) ensureBatterStatRow(gm, s.playerId, s.pos); });
+      if (state.fieldAssignments.P) { gm.currentPitcherId = state.fieldAssignments.P; ensurePitcherStatRow(gm, state.fieldAssignments.P); }
+    }
+
+    window.importTacticsToCurrentGame = function() {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); if (!gm) return;
+      copyTacticsIntoGameObject(gm); saveState(); showToast('已帶入戰術盤先發名單！');
+    };
+
+    window.selectGame = function(gid) { state.activeGameId = gid; renderGamesView(); };
+    window.deleteCurrentGame = function() {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame();
+      if (!gm || !confirm(`確定要刪除對戰「${gm.opponent}」的比賽紀錄嗎？`)) return;
+      state.games = state.games.filter(g => g.id !== gm.id);
+      state.activeGameId = state.games[0]?.id || null; saveState();
+    };
+
+    window.updateSubModalUI = function() {
+      const gm = getCurrentGame(); if (!gm) return;
+      const type = document.getElementById('subActionType').value;
+      const slotBox = document.getElementById('subSlotBox');
+      const playerBox = document.getElementById('subPlayerBox');
+      const posBox = document.getElementById('subNewPosBox');
+      const slotSel = document.getElementById('subTargetSlot');
+      const lineupLen = Math.max(1, (gm.lineup || []).length);
+      const prevVal = num(slotSel.value);
+      slotSel.innerHTML = Array.from({ length: lineupLen }, (_, i) => `<option value="${i}">第 ${i + 1} 棒</option>`).join('');
+      slotSel.value = (prevVal >= 0 && prevVal < lineupLen) ? String(prevVal) : '0';
+      const targetSlotIdx = num(slotSel.value);
+      const currentSlot = gm.lineup[targetSlotIdx] || { playerId: null, pos: null };
+
+      if (type === 'PITCHER_CHANGE') {
+        slotBox.classList.add('hidden'); posBox.classList.add('hidden'); playerBox.classList.remove('hidden');
+        document.getElementById('subIncomingPlayer').innerHTML = state.players.map(p => `<option value="${p.id}">#${p.number} ${p.name}</option>`).join('');
+      } else if (type === 'POS_CHANGE') {
+        slotBox.classList.remove('hidden'); playerBox.classList.add('hidden'); posBox.classList.remove('hidden');
+        const p = state.players.find(x => x.id === currentSlot.playerId);
+        const posChoices = p ? Array.from(new Set([...(p.positions || LINEUP_9_POS), 'DH'])) : LINEUP_9_POS;
+        document.getElementById('subNewPosition').innerHTML = posChoices.map(pos => `<option value="${pos}">${pos}</option>`).join('');
+      } else {
+        slotBox.classList.remove('hidden'); playerBox.classList.remove('hidden'); posBox.classList.remove('hidden');
+        const activeIds = new Set(gm.lineup.map((s, idx) => idx !== targetSlotIdx ? s.playerId : null).filter(Boolean));
+        document.getElementById('subIncomingPlayer').innerHTML = state.players.filter(p => !activeIds.has(p.id)).map(p => `<option value="${p.id}">#${p.number} ${p.name}</option>`).join('');
+        document.getElementById('subNewPosition').innerHTML = LINEUP_9_POS.map(pos => `<option value="${pos}" ${pos === currentSlot.pos ? 'selected' : ''}>${pos}</option>`).join('');
+      }
+    };
+
+    window.executeInGameSubstitution = function() {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); if (!gm) return;
+      const inning = `${document.getElementById('inGameInning').value}局${document.getElementById('inGameHalf').value}`;
+      const type = document.getElementById('subActionType').value;
+      const slotIdx = num(document.getElementById('subTargetSlot').value);
+
+      if (type === 'PITCHER_CHANGE') {
+        const newPid = document.getElementById('subIncomingPlayer').value;
+        const newP = state.players.find(x => x.id === newPid); if (!newP) return;
+        gm.currentPitcherId = newPid; ensurePitcherStatRow(gm, newPid);
+        gm.subLogs.unshift(`[${inning}] 換投：#${newP.number} ${newP.name} 登板`);
+      } else if (type === 'POS_CHANGE') {
+        const cur = gm.lineup[slotIdx];
+        const p = state.players.find(x => x.id === cur?.playerId);
+        const newPos = document.getElementById('subNewPosition').value; if (!p) return;
+        const oldPos = cur.pos;
+        const conflictIdx = (newPos === 'DH') ? -1 : gm.lineup.findIndex((s, i) => i !== slotIdx && s.pos === newPos);
+        cur.pos = newPos; ensureBatterStatRow(gm, p.id, newPos);
+        if (conflictIdx !== -1) { gm.lineup[conflictIdx].pos = oldPos; gm.subLogs.unshift(`[${inning}] 守位互換：第${slotIdx+1}棒(${newPos}) ⇄ 第${conflictIdx+1}棒(${oldPos})`); }
+        else { gm.subLogs.unshift(`[${inning}] 移防：#${p.number} ${p.name} 移防至 ${newPos}`); }
+      } else {
+        const newPid = document.getElementById('subIncomingPlayer').value;
+        const newPos = document.getElementById('subNewPosition').value;
+        const newP = state.players.find(x => x.id === newPid); if (!newP) return;
+        gm.lineup[slotIdx] = { playerId: newPid, pos: newPos }; ensureBatterStatRow(gm, newPid, newPos);
+        gm.subLogs.unshift(`[${inning}] 代打/替換：第${slotIdx+1}棒由 #${newP.number} ${newP.name} (${newPos}) 接替`);
+      }
+      saveState(); showToast('已更新比賽調度！');
+    };
+
+    window.updateGameScore = function(team, inningIdx, val) {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); if (!gm) return;
+      if (team === 'our') gm.ourScores[inningIdx] = Math.max(0, num(val));
+      else gm.oppScores[inningIdx] = Math.max(0, num(val));
+      saveState();
+    };
+    window.updateGameBatterStat = function(pid, field, val) {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); if (!gm || !gm.batterStats[pid]) return;
+      gm.batterStats[pid][field] = Math.max(0, num(val)); saveState();
+    };
+    window.updateGamePitcherStat = function(pid, field, val) {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); if (!gm || !gm.pitcherStats[pid]) return;
+      gm.pitcherStats[pid][field] = Math.max(0, num(val)); saveState();
+    };
+    window.manualAddBatterToGame = function() {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); const pid = document.getElementById('addBatterToGameSelect').value;
+      const p = state.players.find(x => x.id === pid); if (!gm || !p) return;
+      ensureBatterStatRow(gm, pid, (p.positions || ['C'])[0]); saveState();
+    };
+    window.manualAddPitcherToGame = function() {
+      if (!canModifyData()) return;
+      const gm = getCurrentGame(); const pid = document.getElementById('addPitcherToGameSelect').value;
+      if (!gm || !pid) return; ensurePitcherStatRow(gm, pid); saveState();
+    };
+
+    function renderGamesView() {
+      const sel = document.getElementById('gameSelector');
+      const noBox = document.getElementById('noGameSelectedBox');
+      const ws = document.getElementById('activeGameWorkspace');
+      if (state.games.length === 0) {
+        sel.innerHTML = '<option value="">尚無比賽紀錄</option>';
+        noBox.classList.remove('hidden'); ws.classList.add('hidden'); return;
+      }
+      if (!state.activeGameId || !state.games.some(g => g.id === state.activeGameId)) state.activeGameId = state.games[0].id;
+      sel.innerHTML = state.games.map(g => `<option value="${g.id}" ${g.id === state.activeGameId ? 'selected' : ''}>${g.date}｜雲科 vs ${g.opponent}</option>`).join('');
+      noBox.classList.add('hidden'); ws.classList.remove('hidden');
+
+      const gm = getCurrentGame();
+      document.getElementById('gameMetaTitle').textContent = `${gm.date} · ${gm.tournament}（雲科 vs ${gm.opponent}）`;
+      const ourR = gm.ourScores.reduce((a, b) => a + num(b), 0);
+      const oppR = gm.oppScores.reduce((a, b) => a + num(b), 0);
+      document.getElementById('scoreboardBody').innerHTML = `
+        <tr class="border-b border-slate-800">
+          <td class="p-2 text-left font-bold text-emerald-400">雲科棒球隊</td>
+          ${gm.ourScores.map((sc, i) => `<td class="p-1"><input type="number" min="0" value="${sc}" onchange="updateGameScore('our',${i},this.value)" class="w-10 text-center bg-slate-900 border border-slate-700 rounded py-1 text-white"/></td>`).join('')}
+          <td class="p-2 font-black text-amber-400 text-sm">${ourR}</td>
+        </tr>
+        <tr>
+          <td class="p-2 text-left font-bold text-slate-300">${gm.opponent}</td>
+          ${gm.oppScores.map((sc, i) => `<td class="p-1"><input type="number" min="0" value="${sc}" onchange="updateGameScore('opp',${i},this.value)" class="w-10 text-center bg-slate-900 border border-slate-700 rounded py-1 text-white"/></td>`).join('')}
+          <td class="p-2 font-black text-amber-400 text-sm">${oppR}</td>
+        </tr>
+      `;
+      updateSubModalUI();
+      const playerOpts = state.players.map(p => `<option value="${p.id}">#${p.number} ${p.name}</option>`).join('');
+      document.getElementById('addBatterToGameSelect').innerHTML = playerOpts;
+      document.getElementById('addPitcherToGameSelect').innerHTML = playerOpts;
+
+      const batterIds = new Set([...gm.lineup.map(s => s.playerId).filter(Boolean), ...Object.keys(gm.batterStats || {})]);
+      const bFields = ['pa','ab','r','h','d2b','t3b','hr','rbi','bb','hbp','so','sh','sf','gidp','sb'];
+      document.getElementById('gameBattingTableBody').innerHTML = Array.from(batterIds).map(pid => {
+        const p = state.players.find(x => x.id === pid); if (!p) return '';
+        ensureBatterStatRow(gm, pid, null);
+        const st = gm.batterStats[pid];
+        const slotIdx = gm.lineup.findIndex(s => s.playerId === pid);
+        const historyStr = (st.posHistory || []).join(' → ') || (slotIdx !== -1 ? gm.lineup[slotIdx].pos : '替補');
+        return `
+          <tr>
+            <td class="p-2 font-bold text-amber-400">${slotIdx !== -1 ? `第 ${slotIdx + 1} 棒` : '替補'}</td>
+            <td class="p-2 font-bold text-white">#${p.number} ${p.name}</td>
+            <td class="p-2"><span class="px-2 py-0.5 rounded bg-slate-800 text-emerald-300 font-bold">${historyStr}</span></td>
+            ${bFields.map(f => `<td class="p-1 text-center"><input type="number" min="0" value="${num(st[f])}" onchange="updateGameBatterStat('${pid}','${f}',this.value)" class="w-11 text-center bg-slate-900 border border-slate-700 rounded py-1 text-white" /></td>`).join('')}
+          </tr>
+        `;
+      }).join('');
+
+      const pitcherIds = Object.keys(gm.pitcherStats || {});
+      const pFields = ['ip','h_p','er','bb_p','so_p','w'];
+      document.getElementById('gamePitchingTableBody').innerHTML = pitcherIds.map(pid => {
+        const p = state.players.find(x => x.id === pid); if (!p) return '';
+        const st = gm.pitcherStats[pid];
+        return `
+          <tr>
+            <td class="p-2 font-bold text-white">#${p.number} ${p.name}</td>
+            ${pFields.map(f => `<td class="p-1 text-center"><input type="number" ${f === 'ip' ? 'step="0.1"' : ''} min="0" value="${num(st[f])}" onchange="updateGamePitcherStat('${pid}','${f}',this.value)" class="w-14 text-center bg-slate-900 border border-slate-700 rounded py-1 text-white" /></td>`).join('')}
+          </tr>
+        `;
+      }).join('');
+
+      const logBox = document.getElementById('gameSubLogList');
+      logBox.innerHTML = (gm.subLogs && gm.subLogs.length > 0)
+        ? gm.subLogs.map(l => `<div class="p-2 rounded bg-slate-900 border border-slate-800 text-slate-300">${l}</div>`).join('')
+        : '<div class="text-slate-500 p-2">尚無異動紀錄</div>';
+    }
+
+    window.exportDataJSON = function() {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `雲科棒球隊資料庫_${new Date().toISOString().slice(0,10)}.json`;
+      a.click();
+    };
+    window.importDataJSON = function(e) {
+      if (!canModifyData()) return;
+      const file = e.target.files[0]; if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => {
+        try {
+          const parsed = JSON.parse(ev.target.result);
+          if (Array.isArray(parsed.players)) { state = { ...state, ...parsed }; saveState(); showToast('成功匯入並同步至雲端！'); }
+        } catch (err) { showToast('JSON 格式錯誤', 'error'); }
+      };
+      reader.readAsText(file);
+    };
+    window.clearAllSystemData = function() {
+      if (!canModifyData()) return;
+      if (!confirm('確定要清空所有球員與比賽紀錄嗎？')) return;
+      state.players = []; state.games = []; state.activeGameId = null; clearLineup(); saveState();
+    };
+
+    function renderAll() { updateAuthButtons(); renderSummaryBar(); renderRoster(); renderTactics(); renderGamesView(); }
+
+    loadLocalFallback();
+    renderAll();
+    initFirebaseCloud();
+  </script>
+</body>
+</html>
